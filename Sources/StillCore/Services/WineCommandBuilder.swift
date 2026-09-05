@@ -32,7 +32,7 @@ public enum WineCommandBuilder {
             terminationPlan: ProcessTerminationPlan(
                 scopeIdentifier: request.bottle.prefixURL.standardizedFileURL.path,
                 gracefulExecutableURL: engine.wineBinaryURL,
-                gracefulArguments: ["wineboot", "--end-session"],
+                gracefulArguments: ["wineboot", "--end-session", "--shutdown"],
                 forceExecutableURL: engine.wineBinaryURL
                     .deletingLastPathComponent()
                     .appending(path: "wineserver"),
@@ -93,7 +93,7 @@ public enum WineCommandBuilder {
         ProcessPlan(
             sessionID: sessionID,
             executableURL: engine.wineBinaryURL,
-            arguments: ["wineboot", "--end-session"],
+            arguments: ["wineboot", "--end-session", "--shutdown"],
             environment: wineEnvironment(bottle: bottle, engine: engine),
             workingDirectoryURL: bottle.prefixURL,
             logURL: logURL

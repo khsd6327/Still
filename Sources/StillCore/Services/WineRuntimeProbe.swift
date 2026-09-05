@@ -49,7 +49,7 @@ public struct HostProcessIdentity: Equatable, Hashable, Sendable {
 
     public func matches(_ snapshot: HostProcessSnapshot, tolerance: TimeInterval = 2) -> Bool {
         guard processIdentifier == snapshot.processIdentifier else { return false }
-        guard let startedAt, let candidateStartedAt = snapshot.startedAt else { return true }
+        guard let startedAt, let candidateStartedAt = snapshot.startedAt else { return false }
         return abs(startedAt.timeIntervalSince(candidateStartedAt)) <= tolerance
     }
 }
@@ -131,18 +131,9 @@ public enum WineRuntimeProbe {
     }
 
     private static func processSnapshots() throws -> [HostProcessSnapshot] {
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(filePath: "/bin/ps")
-        process.arguments = ["eww", "-axo", "pid=,ppid=,rss=,%cpu=,etime=,command="]
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw StillCoreError.processFailed(process.terminationStatus)
-        }
+        let data = try BoundedHostCommand.read(executable: "/bin/ps", arguments: [
+            "eww", "-axo", "pid=,ppid=,rss=,%cpu=,etime=,command="
+        ])
         return parseProcessList(
             String(decoding: data, as: UTF8.self),
             capturedAt: .now
@@ -299,7 +290,6 @@ public enum WineRuntimeProbe {
         Set(environments.compactMap { environment in
             return processes.contains {
                 attributedEnvironmentID(for: $0, environments: environments) == environment.id
-                    && $0.command.localizedCaseInsensitiveContains("wineserver")
             } ? environment.id : nil
         })
     }
@@ -359,9 +349,14 @@ public enum WineRuntimeProbe {
                     environments: environments
                 ) == environment.id else { return false }
                 let command = process.command.lowercased()
+                let providerMatch = application.providerID == "steam"
+                    && application.providerItemID.map {
+                        hasEnvironmentValue("SteamAppId", value: $0, in: process.command)
+                            || hasEnvironmentValue("SteamGameId", value: $0, in: process.command)
+                    } == true
                 let identifiesApplication = if usesLauncher,
                                                let workingDirectoryPrefix {
-                    command.contains(workingDirectoryPrefix.lowercased())
+                    providerMatch || command.contains(workingDirectoryPrefix.lowercased())
                 } else {
                     command.contains(executableName)
                 }
@@ -448,10 +443,7 @@ public enum WineRuntimeProbe {
         processIdentifiers: [Int32]
     ) throws -> [Int32: String] {
         guard !processIdentifiers.isEmpty else { return [:] }
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(filePath: "/usr/sbin/lsof")
-        process.arguments = [
+        let data = try BoundedHostCommand.read(executable: "/usr/sbin/lsof", arguments: [
             "-a",
             "-p",
             processIdentifiers.map(String.init).joined(separator: ","),
@@ -459,17 +451,24 @@ public enum WineRuntimeProbe {
             "cwd",
             "-F0pfn",
             "-w"
-        ]
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        ], acceptedExitCodes: [0, 1])
         return parseCurrentWorkingDirectories(data)
     }
 
     private static func path(_ candidate: String, isWithin root: String) -> Bool {
-        candidate == root || candidate.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+        let candidate = normalizedSystemPath(candidate)
+        let root = normalizedSystemPath(root)
+        return candidate == root || candidate.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+    }
+
+    // macOS reports cwd under /private while Foundation may hand out /var or
+    // /tmp URLs. Normalize these system aliases without traversing arbitrary
+    // user-controlled symlinks or touching a prefix.
+    private static func normalizedSystemPath(_ path: String) -> String {
+        for alias in ["/var", "/tmp"] where path == alias || path.hasPrefix(alias + "/") {
+            return "/private" + path
+        }
+        return path
     }
 
     private static func looksLikeWindowsHostProcess(_ command: String) -> Bool {

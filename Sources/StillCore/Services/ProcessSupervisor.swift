@@ -24,13 +24,15 @@ public actor ProcessSupervisor {
         self.fileManager = fileManager
     }
 
-    public func launch(_ plan: ProcessPlan) throws -> LaunchSession {
+    public func launch(_ plan: ProcessPlan) async throws -> LaunchSession {
         try validate(plan)
         reapTerminatedState()
         try rejectDuplicateApplication(plan.applicationID)
 
         var managed = try makeManagedSession(plan)
         try managed.session.transition(to: .launching)
+        // Reserve ownership before an await permits another launch to enter.
+        sessions[managed.session.id] = managed
         do {
             guard let terminationPlan = plan.terminationPlan,
                   terminationPlan.monitorExecutableURL != nil else {
@@ -63,7 +65,7 @@ public actor ProcessSupervisor {
             if !terminationPlan.monitorPrepareArguments.isEmpty,
                monitors[terminationPlan.scopeIdentifier] == nil,
                let monitorExecutableURL = terminationPlan.monitorExecutableURL {
-                try runAndWait(
+                try await runAndWait(
                     executableURL: monitorExecutableURL,
                     arguments: terminationPlan.monitorPrepareArguments,
                     environment: terminationPlan.environment,
@@ -72,18 +74,26 @@ public actor ProcessSupervisor {
                     acceptedExitCodes: terminationPlan.acceptedExitCodes
                 )
             }
-            try launchProcess.run()
-            launchProcess.waitUntilExit()
-            guard terminationPlan.acceptedExitCodes.contains(launchProcess.terminationStatus) else {
-                throw StillCoreError.processFailed(launchProcess.terminationStatus)
+            guard sessions[managed.session.id]?.session.state == .launching else {
+                throw CancellationError()
             }
-            try? logHandle.close()
-            managed.process = nil
-            managed.logHandle = nil
+            try launchProcess.run()
+            // Wine start is a submission process, not the application's lifetime.
+            // Observe the target even when this launcher exits with status 2.
+            // Allow server initialization before attaching wineserver -w; attaching
+            // it before the first server exists can falsely report prefix shutdown.
+            let submissionDeadline = ContinuousClock.now.advanced(by: .seconds(30))
+            while launchProcess.isRunning && ContinuousClock.now < submissionDeadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            guard sessions[managed.session.id]?.session.state == .launching else {
+                throw CancellationError()
+            }
             try ensureEnvironmentMonitor(terminationPlan, logURL: plan.logURL)
             sessions[managed.session.id] = managed
             return managed.session
         } catch {
+            sessions.removeValue(forKey: managed.session.id)
             fail(&managed, error: error)
             throw error
         }
@@ -97,33 +107,48 @@ public actor ProcessSupervisor {
         guard var managed = sessions[sessionID] else {
             throw StillCoreError.sessionNotFound(sessionID)
         }
-        guard managed.session.state == .launching,
+        guard managed.session.state == .launching || managed.session.state == .running,
               managed.session.applicationID == observation.applicationID,
               managed.session.environmentID == observation.environmentID else {
             throw StillCoreError.invalidApplicationState(managed.session.state.rawValue)
+        }
+        if managed.session.state == .running {
+            managed.session.updateObservation(observation)
+            sessions[sessionID] = managed
+            return managed.session
         }
         try managed.session.transition(
             to: .running,
             rootProcessIdentifier: observation.processIdentifier,
             rootProcessStartedAt: observation.processIdentity.startedAt
         )
-        managed.session.replaceAttributedProcesses([
+        managed.session.replaceAttributedProcesses(observation.relatedProcessIdentities.map { identity in
             AttributedProcess(
-                processIdentifier: observation.processIdentifier,
+                processIdentifier: identity.processIdentifier,
                 name: observation.processName,
                 applicationID: observation.applicationID,
                 environmentID: observation.environmentID,
                 launchSessionID: sessionID,
-                isRootProcess: true,
-                processStartedAt: observation.processIdentity.startedAt
+                isRootProcess: identity.processIdentifier == observation.processIdentifier,
+                processStartedAt: identity.startedAt
             )
-        ])
+        })
         sessions[sessionID] = managed
         return managed.session
     }
 
     public func failLaunch(sessionID: LaunchSession.ID, reason: String) {
-        guard var managed = sessions.removeValue(forKey: sessionID) else { return }
+        reapTerminatedState()
+        guard var managed = sessions[sessionID] else { return }
+        // A readiness timeout cannot prove that the Windows application died.
+        // Keep the reservation until observation or prefix shutdown settles it.
+        if let scope = managed.terminationPlan?.scopeIdentifier,
+           monitors[scope]?.process.isRunning == true {
+            managed.session.recordObservationWarning(reason)
+            sessions[sessionID] = managed
+            return
+        }
+        sessions.removeValue(forKey: sessionID)
         if managed.session.state == .launching {
             try? managed.session.transition(to: .failed, failureDescription: reason)
         }
@@ -176,56 +201,66 @@ public actor ProcessSupervisor {
 
     public func reconcileApplications(_ observations: [LiveWineApplicationObservation]) {
         reapTerminatedState()
-        let byApplication = Dictionary(uniqueKeysWithValues: observations.map {
-            ($0.applicationID, $0)
-        })
+        let byApplication = Dictionary(grouping: observations, by: \.applicationID)
         for id in Array(sessions.keys) {
             guard var managed = sessions[id],
                   managed.terminationPlan != nil,
-                  managed.session.state == .running,
+                  managed.session.state == .running || managed.session.state == .launching,
                   let applicationID = managed.session.applicationID else { continue }
-            guard let observation = byApplication[applicationID],
-                  managed.session.environmentID == observation.environmentID,
-                  managed.session.rootProcessIdentifier == observation.processIdentifier,
-                  startTimesMatch(
-                    managed.session.rootProcessStartedAt,
-                    observation.processIdentity.startedAt
-                  ) else {
+            guard let observation = byApplication[applicationID]?.first(where: {
+                $0.environmentID == managed.session.environmentID
+            }) else {
+                if managed.session.state == .launching { continue }
                 sessions.removeValue(forKey: id)
                 try? managed.session.transition(to: .exited)
                 completedSessions[id] = managed.session
                 continue
             }
+            if managed.session.state == .launching {
+                _ = try? confirmRunning(sessionID: id, observation: observation)
+            } else {
+                if managed.session.rootProcessIdentifier == observation.processIdentifier,
+                   let previous = managed.session.rootProcessStartedAt,
+                   let current = observation.processIdentity.startedAt,
+                   abs(previous.timeIntervalSince(current)) > 2 {
+                    sessions.removeValue(forKey: id)
+                    try? managed.session.transition(to: .exited)
+                    completedSessions[id] = managed.session
+                    continue
+                }
+                managed.session.updateObservation(observation)
+                sessions[id] = managed
+            }
         }
     }
 
     @discardableResult
-    public func runAndWait(_ plan: ProcessPlan) throws -> Int32 {
+    public func runAndWait(_ plan: ProcessPlan, timeout: TimeInterval = 30) async throws -> Int32 {
         try validate(plan)
         var managed = try makeManagedSession(plan)
         guard let process = managed.process else {
             throw StillCoreError.invalidStore("The process was not prepared.")
         }
+        defer { closeResources(&managed) }
         try process.run()
-        process.waitUntilExit()
-        closeResources(&managed)
+        try await waitForExit(process, timeout: timeout)
         return process.terminationStatus
     }
 
-    public func stop(sessionID: LaunchSession.ID) throws {
-        try terminate(sessionID: sessionID, force: false)
+    public func stop(sessionID: LaunchSession.ID) async throws {
+        try await terminate(sessionID: sessionID, force: false)
     }
 
-    public func forceStop(sessionID: LaunchSession.ID) throws {
-        try terminate(sessionID: sessionID, force: true)
+    public func forceStop(sessionID: LaunchSession.ID) async throws {
+        try await terminate(sessionID: sessionID, force: true)
     }
 
-    public func stopAll() throws {
-        try terminateAll(force: false)
+    public func stopAll() async throws {
+        try await terminateAll(force: false)
     }
 
-    public func forceStopAll() throws {
-        try terminateAll(force: true)
+    public func forceStopAll() async throws {
+        try await terminateAll(force: true)
     }
 
     public func session(id: LaunchSession.ID) -> LaunchSession? {
@@ -241,7 +276,7 @@ public actor ProcessSupervisor {
             .sorted { $0.startedAt < $1.startedAt }
     }
 
-    private func terminate(sessionID: LaunchSession.ID, force: Bool) throws {
+    private func terminate(sessionID: LaunchSession.ID, force: Bool) async throws {
         reapTerminatedState()
         guard let managed = sessions[sessionID] else {
             throw StillCoreError.sessionNotFound(sessionID)
@@ -249,8 +284,8 @@ public actor ProcessSupervisor {
         guard managed.session.state.isActive else { return }
         if let plan = managed.terminationPlan,
            plan.monitorExecutableURL != nil {
-            try runTerminationPlan(plan, force: force, logURL: managed.session.logURL)
             try markScopeStopping(plan.scopeIdentifier)
+            try await runTerminationPlan(plan, force: force, logURL: managed.session.logURL)
         } else {
             guard var candidate = sessions[sessionID] else { return }
             if candidate.session.state == .running || candidate.session.state == .launching {
@@ -268,7 +303,7 @@ public actor ProcessSupervisor {
         reapTerminatedState()
     }
 
-    private func terminateAll(force: Bool) throws {
+    private func terminateAll(force: Bool) async throws {
         reapTerminatedState()
         let scopedPlans = Dictionary(
             grouping: sessions.values.compactMap {
@@ -283,15 +318,15 @@ public actor ProcessSupervisor {
                 let logURL = sessions.values.first {
                     $0.terminationPlan?.scopeIdentifier == scope
                 }?.session.logURL
-                try runTerminationPlan(plan, force: force, logURL: logURL)
                 try markScopeStopping(scope)
+                try await runTerminationPlan(plan, force: force, logURL: logURL)
             } catch {
                 failures.append("\(scope): \(error.localizedDescription)")
             }
         }
         for id in Array(sessions.keys) where sessions[id]?.terminationPlan?.monitorExecutableURL == nil {
             do {
-                try terminate(sessionID: id, force: force)
+                try await terminate(sessionID: id, force: force)
             } catch {
                 failures.append("\(id): \(error.localizedDescription)")
             }
@@ -409,7 +444,7 @@ public actor ProcessSupervisor {
         _ plan: ProcessTerminationPlan,
         force: Bool,
         logURL: URL?
-    ) throws {
+    ) async throws {
         let process = Process()
         process.executableURL = force ? plan.forceExecutableURL : plan.gracefulExecutableURL
         process.arguments = force ? plan.forceArguments : plan.gracefulArguments
@@ -430,7 +465,7 @@ public actor ProcessSupervisor {
             )
         }
         try process.run()
-        process.waitUntilExit()
+        try await waitForExit(process, timeout: 15)
         guard plan.acceptedExitCodes.contains(process.terminationStatus) else {
             throw StillCoreError.processFailed(process.terminationStatus)
         }
@@ -443,7 +478,7 @@ public actor ProcessSupervisor {
         workingDirectoryURL: URL?,
         logHandle: FileHandle,
         acceptedExitCodes: Set<Int32>
-    ) throws {
+    ) async throws {
         guard fileManager.isExecutableFile(atPath: executableURL.path) else {
             throw StillCoreError.engineBinaryUnavailable(executableURL)
         }
@@ -455,13 +490,17 @@ public actor ProcessSupervisor {
             logHandle: logHandle
         )
         try process.run()
-        process.waitUntilExit()
+        try await waitForExit(process, timeout: 30)
         guard acceptedExitCodes.contains(process.terminationStatus) else {
             throw StillCoreError.processFailed(process.terminationStatus)
         }
     }
 
     private func reapTerminatedState() {
+        if completedSessions.count > 128 {
+            let retained = completedSessions.values.sorted { $0.startedAt > $1.startedAt }.prefix(128)
+            completedSessions = Dictionary(uniqueKeysWithValues: retained.map { ($0.id, $0) })
+        }
         let stoppedScopes = monitors.compactMap { scope, monitor in
             monitor.process.isRunning ? nil : scope
         }
@@ -522,8 +561,21 @@ public actor ProcessSupervisor {
         managed.logHandle = nil
     }
 
-    private func startTimesMatch(_ lhs: Date?, _ rhs: Date?) -> Bool {
-        guard let lhs, let rhs else { return true }
-        return abs(lhs.timeIntervalSince(rhs)) <= 2
+    private func waitForExit(_ process: Process, timeout: TimeInterval) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(timeout))
+        do {
+            while process.isRunning {
+                try Task.checkCancellation()
+                guard clock.now < deadline else {
+                    throw StillCoreError.verificationFailed("Command timed out: \(process.executableURL?.lastPathComponent ?? "process")")
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        } catch {
+            // Only this owned command is cancelled, never its Wine prefix.
+            if process.isRunning { process.terminate() }
+            throw error
+        }
     }
 }

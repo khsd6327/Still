@@ -26,16 +26,30 @@ final class RealWineLifecycleTests: XCTestCase {
 
         try initializePrefix(wineURL, prefix: prefixA)
         try initializePrefix(wineURL, prefix: prefixB)
+        let compiler = ProcessInfo.processInfo.environment["STILL_MINGW_CC"]
+            ?? "/opt/homebrew/bin/x86_64-w64-mingw32-gcc"
+        guard FileManager.default.isExecutableFile(atPath: compiler) else {
+            throw XCTSkip("Set STILL_MINGW_CC to build the deterministic Windows lifecycle fixture.")
+        }
+        let source = URL(filePath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Fixtures/wine-lifecycle-wait.c")
+        let fixture = root.appending(path: "still-lifecycle-wait.exe")
+        _ = try BoundedHostCommand.read(executable: compiler, arguments: [
+            "-mwindows", source.path, "-o", fixture.path
+        ], timeout: 15)
+        for prefix in [prefixA, prefixB] {
+            try FileManager.default.copyItem(at: fixture, to: prefix.appending(path: "drive_c/still-lifecycle-wait.exe"))
+        }
 
         let environmentA = WindowsEnvironment(name: "A", prefixURL: prefixA)
         let environmentB = WindowsEnvironment(name: "B", prefixURL: prefixB)
         let entryA = LaunchEntry(
             applicationID: UUID(),
-            executableURL: prefixA.appending(path: "drive_c/windows/system32/cmd.exe")
+            executableURL: prefixA.appending(path: "drive_c/still-lifecycle-wait.exe")
         )
         let entryB = LaunchEntry(
             applicationID: UUID(),
-            executableURL: prefixB.appending(path: "drive_c/windows/system32/cmd.exe")
+            executableURL: prefixB.appending(path: "drive_c/still-lifecycle-wait.exe")
         )
         let applicationA = LibraryApplication(
             id: entryA.applicationID,
@@ -66,7 +80,7 @@ final class RealWineLifecycleTests: XCTestCase {
         guard let firstObservationA = firstSnapshot.observations.first(where: {
             $0.applicationID == applicationA.id
         }) else {
-            return XCTFail("Environment A did not expose cmd.exe.")
+            return XCTFail("Environment A did not expose the lifecycle fixture.")
         }
 
         let engine = EngineDescriptor(
@@ -171,7 +185,7 @@ final class RealWineLifecycleTests: XCTestCase {
         let process = makeWineProcess(
             wineURL,
             prefix: prefix,
-            arguments: ["cmd.exe", "/c", "ping -n 30 127.0.0.1 > NUL"]
+            arguments: ["C:\\still-lifecycle-wait.exe"]
         )
         try process.run()
         return process
@@ -185,14 +199,25 @@ final class RealWineLifecycleTests: XCTestCase {
         let process = Process()
         process.executableURL = wineURL
         process.arguments = arguments
-        var environment = ProcessInfo.processInfo.environment
-        environment["WINEPREFIX"] = prefix.path
-        environment["WINEDEBUG"] = "-all"
-        environment["MVK_CONFIG_LOG_LEVEL"] = "0"
+        let engine = EngineDescriptor(
+            id: "fixture", displayName: "Fixture", version: "1", family: .wineStable,
+            wineBinaryURL: wineURL, capabilities: [.win64, .esync]
+        )
+        let environment = WineCommandBuilder.wineEnvironment(
+            bottle: Bottle(name: "Fixture", prefixURL: prefix, engineID: engine.id),
+            engine: engine, overrides: ["WINEDEBUG": "-all", "MVK_CONFIG_LOG_LEVEL": "0"]
+        )
         process.environment = environment
         process.currentDirectoryURL = prefix
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        let log = prefix.deletingLastPathComponent().appending(path: "\(prefix.lastPathComponent)-host.log")
+        if !FileManager.default.fileExists(atPath: log.path) {
+            FileManager.default.createFile(atPath: log.path, contents: nil)
+        }
+        if let handle = try? FileHandle(forWritingTo: log) {
+            _ = try? handle.seekToEnd()
+            process.standardError = handle
+        }
         return process
     }
 
@@ -222,47 +247,39 @@ final class RealWineLifecycleTests: XCTestCase {
         let deadline = Date().addingTimeInterval(12)
         var lastLive: Set<WindowsEnvironment.ID> = []
         var lastObservations: [LiveWineApplicationObservation] = []
+        var lastCommands: [String] = []
         while Date() < deadline {
             let processes = try WineRuntimeProbe.runningProcesses()
             let live = WineRuntimeProbe.liveEnvironmentIDs(
                 in: processes,
                 environments: environments
             )
-            let observations = applications.compactMap { application -> LiveWineApplicationObservation? in
-                guard let environment = environments.first(where: {
-                    $0.id == application.environmentID
-                }),
-                let entryID = application.launchEntryIDs.first,
-                let entry = entries.first(where: { $0.id == entryID }) else {
-                    return nil
-                }
-                let attributed = processes.filter {
-                    WineRuntimeProbe.attributedEnvironmentID(
-                        for: $0,
-                        environments: environments
-                    ) == environment.id
-                }
-                guard let process = attributed.first(where: {
-                    !$0.command.localizedCaseInsensitiveContains("wineserver")
-                }) ?? attributed.first else { return nil }
-                return LiveWineApplicationObservation(
-                    applicationID: application.id,
-                    environmentID: environment.id,
-                    processIdentifier: process.processIdentifier,
-                    processName: entry.executableURL.lastPathComponent,
-                    processIdentity: process.identity
-                )
-            }
+            let observations = WineRuntimeProbe.observeApplications(
+                in: processes, environments: environments,
+                applications: applications, launchEntries: entries
+            )
             lastLive = live
             lastObservations = observations
+            lastCommands = processes.filter {
+                WineRuntimeProbe.attributedEnvironmentID(for: $0, environments: environments) != nil
+                    || $0.command.contains("still-lifecycle-wait.exe")
+            }.map {
+                let command = $0.command.components(separatedBy: " WINEPREFIX=").first ?? ""
+                return "pid=\($0.processIdentifier), fixture=\($0.command.contains("still-lifecycle-wait.exe")), cwd=\($0.workingDirectoryPath ?? "unknown"), cmd=\(command.prefix(160))"
+            }
             if live.count == environments.count,
                observations.count == applications.count {
                 return (live, observations)
             }
             try await Task.sleep(for: .milliseconds(200))
         }
+        let logs = environments.map { environment in
+            let prefix = environment.prefixURL
+            let log = prefix.deletingLastPathComponent().appending(path: "\(prefix.lastPathComponent)-host.log")
+            return String((try? String(contentsOf: log, encoding: .utf8))?.suffix(2000) ?? "")
+        }
         throw StillCoreError.verificationFailed(
-            "Real Wine processes were not observed in time. Live Environments: \(lastLive.count); applications: \(lastObservations.count)."
+            "Real Wine processes were not observed in time. Live Environments: \(lastLive.count); applications: \(lastObservations.count). \(lastCommands) Logs: \(logs)"
         )
     }
 

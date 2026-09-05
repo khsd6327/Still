@@ -43,7 +43,7 @@ final class WineProcessTests: XCTestCase {
         XCTAssertNil(plan.environment["NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S"])
         XCTAssertEqual(plan.terminationPlan?.scopeIdentifier, "/tmp/Still Bottle")
         XCTAssertNil(plan.terminationPlan?.hostProcessPathPrefix)
-        XCTAssertEqual(plan.terminationPlan?.gracefulArguments, ["wineboot", "--end-session"])
+        XCTAssertEqual(plan.terminationPlan?.gracefulArguments, ["wineboot", "--end-session", "--shutdown"])
         XCTAssertEqual(plan.terminationPlan?.forceArguments, ["-k", "-w"])
         XCTAssertEqual(
             plan.terminationPlan?.monitorExecutableURL,
@@ -125,7 +125,7 @@ final class WineProcessTests: XCTestCase {
         )
 
         XCTAssertEqual(plan.executableURL, engine.wineBinaryURL)
-        XCTAssertEqual(plan.arguments, ["wineboot", "--end-session"])
+        XCTAssertEqual(plan.arguments, ["wineboot", "--end-session", "--shutdown"])
         XCTAssertEqual(plan.environment["WINEPREFIX"], "/tmp/Still Bottle")
 
         let forcePlan = WineCommandBuilder.forceStopPlan(

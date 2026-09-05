@@ -143,4 +143,27 @@ public struct LaunchSession: Codable, Hashable, Identifiable, Sendable {
     public mutating func replaceAttributedProcesses(_ processes: [AttributedProcess]) {
         attributedProcesses = processes.filter { $0.launchSessionID == id }
     }
+
+    public mutating func recordObservationWarning(_ message: String) {
+        failureDescription = message
+    }
+
+    public mutating func updateObservation(_ observation: LiveWineApplicationObservation) {
+        guard observation.applicationID == applicationID,
+              observation.environmentID == environmentID else { return }
+        rootProcessIdentifier = observation.processIdentifier
+        rootProcessStartedAt = observation.processIdentity.startedAt
+        failureDescription = nil
+        replaceAttributedProcesses(observation.relatedProcessIdentities.map { identity in
+            AttributedProcess(
+                processIdentifier: identity.processIdentifier,
+                name: observation.processName,
+                applicationID: applicationID,
+                environmentID: environmentID,
+                launchSessionID: id,
+                isRootProcess: identity.processIdentifier == observation.processIdentifier,
+                processStartedAt: identity.startedAt
+            )
+        })
+    }
 }
