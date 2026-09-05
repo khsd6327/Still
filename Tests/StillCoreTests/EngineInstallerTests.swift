@@ -109,6 +109,15 @@ final class EngineInstallerTests: XCTestCase {
         )
         let installedAgain = await installer.installedDescriptor(for: manifest)
         XCTAssertEqual(installedAgain, descriptor)
+        let receiptURL = installRootURL.appending(path: "wine-test/1/still-engine.json")
+        let receipt = try Data(contentsOf: receiptURL)
+        try fileManager.removeItem(at: receiptURL)
+        let legacy = await installer.installedDescriptor(for: manifest)
+        XCTAssertEqual(legacy, descriptor, "Existing catalog provenance must not invalidate stored pins")
+        try receipt.write(to: receiptURL)
+        try Data("#!/bin/sh\nexit 2\n".utf8).write(to: descriptor.wineBinaryURL)
+        let damaged = await installer.installedDescriptor(for: manifest)
+        XCTAssertNil(damaged, "Modified installed artifacts must not remain verified")
     }
 
     func testRejectsChecksumMismatch() throws {

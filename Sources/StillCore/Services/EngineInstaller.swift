@@ -81,6 +81,8 @@ public actor EngineInstaller {
             )
             return installed
         }
+        // Never replace an existing engine implicitly; repair needs an explicit
+        // stopped-environment workflow. Preserve a damaged installation.
         guard !fileManager.fileExists(atPath: destinationURL.path) else {
             throw StillCoreError.invalidEngineInstallation(destinationURL)
         }
@@ -107,6 +109,27 @@ public actor EngineInstaller {
         guard fileManager.isExecutableFile(atPath: stagedBinaryURL.path) else {
             throw StillCoreError.engineBinaryUnavailable(stagedBinaryURL)
         }
+        guard let paths = regularArtifactPaths(in: stagingURL) else {
+            throw StillCoreError.invalidEngineInstallation(stagingURL)
+        }
+        let artifacts = try paths.sorted().map { relative -> InstalledEngineArtifact in
+            let url = stagingURL.appending(path: relative)
+            let values = try url.resourceValues(forKeys: [.fileSizeKey])
+            return InstalledEngineArtifact(
+                relativePath: relative, sha256: try SHA256Verifier.digest(of: url),
+                byteCount: Int64(values.fileSize ?? 0),
+                isExecutable: fileManager.isExecutableFile(atPath: url.path)
+            )
+        }
+        let receipt = InstalledEngineBuildManifest(
+            id: manifest.id, family: manifest.family, displayName: manifest.displayName,
+            version: manifest.version, archiveRoot: manifest.archiveRoot,
+            wineBinaryRelativePath: manifest.wineBinaryRelativePath,
+            capabilities: manifest.capabilities, artifacts: artifacts
+        )
+        try JSONEncoder().encode(receipt).write(
+            to: stagingURL.appending(path: InstalledEngineBuildManifest.fileName), options: .atomic
+        )
 
         try fileManager.createDirectory(
             at: destinationURL.deletingLastPathComponent(),
@@ -139,6 +162,21 @@ public actor EngineInstaller {
         guard fileManager.isExecutableFile(atPath: wineBinaryURL.path) else {
             return nil
         }
+        let receiptURL = installationURL.appending(path: InstalledEngineBuildManifest.fileName)
+        let hasReceipt = fileManager.fileExists(atPath: receiptURL.path)
+        if hasReceipt {
+            guard let data = try? Data(contentsOf: receiptURL),
+                  let receipt = try? JSONDecoder().decode(InstalledEngineBuildManifest.self, from: data),
+                  receipt.contractID == InstalledEngineBuildManifest.contract,
+                  receipt.schemaVersion == InstalledEngineBuildManifest.supportedSchemaVersion,
+                  receipt.id == manifest.id, receipt.version == manifest.version,
+                  receipt.archiveRoot == manifest.archiveRoot,
+                  receipt.wineBinaryRelativePath == manifest.wineBinaryRelativePath,
+                  validateArtifacts(receipt.artifacts, versionDirectory: installationURL,
+                    wineBinaryRelativePath: "\(manifest.archiveRoot)/\(manifest.wineBinaryRelativePath)") else {
+                return nil
+            }
+        }
         return EngineDescriptor(
             id: manifest.id,
             displayName: manifest.displayName,
@@ -146,6 +184,9 @@ public actor EngineInstaller {
             family: manifest.family,
             wineBinaryURL: wineBinaryURL,
             capabilities: manifest.capabilities,
+            // Preserve the catalog provenance identifier for legacy installations;
+            // changing it invalidates persisted engine pins. It is not proof that
+            // a pre-receipt installation has been reverified on disk.
             sourceArchiveSHA256: manifest.sha256
         )
     }
