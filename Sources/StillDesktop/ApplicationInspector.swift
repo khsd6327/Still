@@ -36,10 +36,10 @@ struct ApplicationInspector: View {
                                 && application.providerManagedState != .installed)
                     )
                     if runtimeState == .running {
-                        Button("Request Stop", systemImage: "stop.fill") {
+                        Button("Stop Environment", systemImage: "stop.fill") {
                             Task { await model.stopApplicationNormally(applicationID: application.id) }
                         }
-                        Button("Force Stop", systemImage: "exclamationmark.octagon", role: .destructive) {
+                        Button("Force Stop Environment", systemImage: "exclamationmark.octagon", role: .destructive) {
                             model.requestForceStop(applicationID: application.id)
                         }
                     }

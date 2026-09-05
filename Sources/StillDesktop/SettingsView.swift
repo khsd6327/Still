@@ -181,7 +181,7 @@ struct SettingsView: View {
                                 .disabled(model.installingEngineID != nil)
                             }
                             ForEach(manifest.requirements, id: \.self) { requirement in
-                                Label(requirement, systemImage: "checkmark.circle")
+                                Label(requirement, systemImage: "info.circle")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }

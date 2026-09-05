@@ -26,9 +26,9 @@ public actor WindowsApplicationInstaller {
         )
     }
 
-    private func validate(
+    public func validate(
         _ url: URL,
-        requirements: LocalInstallerRequirements
+        requirements: LocalInstallerRequirements = LocalInstallerRequirements(acceptedExtensions: ["exe", "msi"])
     ) throws {
         guard fileManager.fileExists(atPath: url.path) else {
             throw StillCoreError.invalidWindowsInstaller(url)
@@ -44,6 +44,12 @@ public actor WindowsApplicationInstaller {
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
             guard try handle.read(upToCount: 2) == Data([0x4d, 0x5a]) else {
+                throw StillCoreError.invalidWindowsInstaller(url)
+            }
+        } else if fileExtension == "msi" {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            guard try handle.read(upToCount: 8) == Data([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) else {
                 throw StillCoreError.invalidWindowsInstaller(url)
             }
         }

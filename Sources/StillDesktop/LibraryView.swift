@@ -72,10 +72,10 @@ struct LibraryView: View {
                         }
                         if model.runtimeState(for: application) == .running {
                             Divider()
-                            Button("Request Stop") {
+                            Button("Stop Environment") {
                                 Task { await model.stopApplicationNormally(applicationID: application.id) }
                             }
-                            Button("Force Stop", role: .destructive) {
+                            Button("Force Stop Environment", role: .destructive) {
                                 model.requestForceStop(applicationID: application.id)
                             }
                         }

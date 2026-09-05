@@ -28,6 +28,7 @@ struct AppContainer: View {
         .toolbar { toolbar }
         .background(WindowCloseGuard())
         .task { await model.load() }
+        .task { await model.monitorRuntime() }
         .safeAreaInset(edge: .top) {
             if let notice = model.launchNotice {
                 HStack(spacing: 10) {
@@ -129,7 +130,7 @@ struct AppContainer: View {
                 }
 
                 if model.selectedSession != nil {
-                    Button("Request Stop", systemImage: "stop.fill") {
+                    Button("Stop Environment", systemImage: "stop.fill") {
                         Task { await model.stopSelectedNormally() }
                     }
                 }
@@ -160,7 +161,7 @@ struct AppContainer: View {
 
     private var forceConfirmationButtonTitle: String {
         switch model.pendingForceTermination {
-        case .selected: "Force Stop Selected Application"
+        case .selected: "Force Stop Environment"
         case .all: "Force Stop All Sessions"
         case nil: "Force Stop"
         }
@@ -168,8 +169,8 @@ struct AppContainer: View {
 
     private var forceConfirmationMessage: String {
         switch model.pendingForceTermination {
-        case .selected(_, let name):
-            "Force stopping \(name) can discard unsaved Windows application data."
+        case .selected(let id, _):
+            model.terminationScopeDescription(sessionID: id) + " Unsaved data may be lost."
         case .all(let count):
             "Force stopping all \(count) sessions can discard unsaved data in every affected Windows application."
         case nil:

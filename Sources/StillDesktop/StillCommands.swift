@@ -26,13 +26,13 @@ struct StillCommands: Commands {
         }
 
         CommandMenu("Process") {
-            Button("Request Stop") {
+            Button("Stop Environment") {
                 Task { await model.stopSelectedNormally() }
             }
             .keyboardShortcut("k", modifiers: [.command, .option])
             .disabled(model.selectedSession == nil)
 
-            Button("Request Stop All") {
+            Button("Stop All Environments") {
                 Task { await model.stopAllNormally() }
             }
             .keyboardShortcut("k", modifiers: [.command, .option, .shift])
@@ -40,13 +40,13 @@ struct StillCommands: Commands {
 
             Divider()
 
-            Button("Force Stop") {
+            Button("Force Stop Environment") {
                 model.requestForceStopSelected()
             }
             .keyboardShortcut("k", modifiers: [.command, .option, .control])
             .disabled(model.selectedSession == nil)
 
-            Button("Force Stop All") {
+            Button("Force Stop All Environments") {
                 model.requestForceStopAll()
             }
             .keyboardShortcut("k", modifiers: [.command, .option, .control, .shift])

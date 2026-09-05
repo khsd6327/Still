@@ -386,6 +386,21 @@ final class AppModel: ObservableObject {
             let engine = try BundledEngineCatalog.recommendedInstalledEngine(
                 from: installedEngines
             )
+            let confirmation = NSAlert()
+            confirmation.messageText = "Choose an engine for the imported Environment"
+            confirmation.informativeText = "The source engine cannot be inferred safely. Select the engine to pin to this copy. The source will remain unchanged."
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 28))
+            picker.addItems(withTitles: installedEngines.map { "\($0.displayName) (\($0.version))" })
+            picker.selectItem(at: installedEngines.firstIndex(where: { $0.id == engine.id }) ?? 0)
+            confirmation.accessoryView = picker
+            confirmation.addButton(withTitle: "Import Copy")
+            confirmation.addButton(withTitle: "Cancel")
+            guard confirmation.runModal() == .alertFirstButtonReturn,
+                  installedEngines.indices.contains(picker.indexOfSelectedItem) else {
+                installState = .idle
+                return
+            }
+            let selectedEngine = installedEngines[picker.indexOfSelectedItem]
             let source = WindowsEnvironment(
                 name: prefixURL.lastPathComponent,
                 prefixURL: prefixURL,
@@ -397,7 +412,7 @@ final class AppModel: ObservableObject {
                 try EnvironmentRecoveryService().adoptManagedCopy(
                     source,
                     managedRootURL: managedRootURL,
-                    engineBuildID: engine.id,
+                    engineBuildID: selectedEngine.id,
                     activeSessions: currentSessions
                 )
             }.value
@@ -454,6 +469,7 @@ final class AppModel: ObservableObject {
         installState = .loading
         var operation = StillOperation(kind: .launchInstaller, environmentID: environment.id)
         do {
+            try await WindowsApplicationInstaller().validate(installerURL)
             try await withEnvironmentLease(operation) {
                 var effectiveEnvironment = environment
                 let installerArguments: [String]
@@ -776,6 +792,13 @@ final class AppModel: ObservableObject {
         activityState = .success(nil)
     }
 
+    func monitorRuntime() async {
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            await reconcileLiveWineSessions()
+        }
+    }
+
     func setMetalHUDEnabled(_ enabled: Bool) async {
         guard var environment = selectedEnvironment else { return }
         environment.metalHUDEnabled = enabled
@@ -802,6 +825,12 @@ final class AppModel: ObservableObject {
         guard let session = sessions.first(where: {
             $0.applicationID == applicationID && $0.state.isActive
         }) else { return }
+        let confirmation = NSAlert()
+        confirmation.messageText = "Stop this Environment?"
+        confirmation.informativeText = terminationScopeDescription(sessionID: session.id)
+        confirmation.addButton(withTitle: "Stop Environment")
+        confirmation.addButton(withTitle: "Cancel")
+        guard confirmation.runModal() == .alertFirstButtonReturn else { return }
         do {
             if let applicationID = session.applicationID {
                 performanceSamplingTasks.removeValue(forKey: applicationID)?.cancel()
@@ -845,6 +874,18 @@ final class AppModel: ObservableObject {
     func requestForceStopAll() {
         guard hasLiveWineActivity else { return }
         pendingForceTermination = .all(max(sessions.count, liveEnvironmentIDs.count))
+    }
+
+    func terminationScopeDescription(sessionID: LaunchSession.ID) -> String {
+        guard let environmentID = sessions.first(where: { $0.id == sessionID })?.environmentID else {
+            return "Stops the selected session."
+        }
+        let names = applications.filter { application in
+            application.environmentID == environmentID && sessions.contains {
+                $0.applicationID == application.id && $0.state.isActive
+            }
+        }.map(\.name).sorted().joined(separator: ", ")
+        return "Stops all applications and background processes in this Environment, including \(names.isEmpty ? "any running Windows applications" : names). Other Environments are not affected."
     }
 
     func confirmForceTermination() async {
@@ -1393,7 +1434,7 @@ final class AppModel: ObservableObject {
     ) async throws -> T {
         try await withEnvironmentLease(operation) {
             let processSnapshots = try await Task.detached {
-                try WineRuntimeProbe.runningProcesses(enrichWorkingDirectories: false)
+                try WineRuntimeProbe.runningProcesses()
             }.value
             let currentSessions = await supervisor.activeSessions()
             sessions = currentSessions
@@ -1409,7 +1450,7 @@ final class AppModel: ObservableObject {
 
     private func terminateAllWineActivity(force: Bool) async throws {
         let initialProcesses = try await Task.detached {
-            try WineRuntimeProbe.runningProcesses(enrichWorkingDirectories: false)
+            try WineRuntimeProbe.runningProcesses()
         }.value
         let initialLiveIDs = WineRuntimeProbe.liveEnvironmentIDs(
             in: initialProcesses,
@@ -1448,10 +1489,10 @@ final class AppModel: ObservableObject {
                 throw StillCoreError.processFailed(exitCode)
             }
         }
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(force ? 10 : 45)
         while Date() < deadline {
             let processes = try await Task.detached {
-                try WineRuntimeProbe.runningProcesses(enrichWorkingDirectories: false)
+                try WineRuntimeProbe.runningProcesses()
             }.value
             let remaining = WineRuntimeProbe.liveEnvironmentIDs(
                 in: processes,
@@ -1646,7 +1687,7 @@ final class AppModel: ObservableObject {
 
     private func waitForApplicationSessionExit(
         applicationID: LibraryApplication.ID,
-        timeout: TimeInterval = 15
+        timeout: TimeInterval = 45
     ) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
