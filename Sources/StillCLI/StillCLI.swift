@@ -27,7 +27,7 @@ struct StillCLI {
 
         switch command {
         case "info":
-            print("\(ProductIdentity.name) schema \(ProductIdentity.schemaVersion)")
+            print("\(ProductIdentity.name) schema \(StillStoreDocument.currentSchemaVersion)")
             print("Store: \(rootURL.path)")
         case "list":
             let environments = try await store.environments()

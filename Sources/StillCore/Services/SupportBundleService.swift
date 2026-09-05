@@ -16,7 +16,8 @@ public struct SupportBundleService {
         document: StillStoreDocument,
         engines: [EngineDescriptor],
         logsRootURL: URL = LogLocations.defaultRootURL(),
-        generatedAt: Date = .now
+        generatedAt: Date = .now,
+        includeDiagnosticText: Bool = false
     ) throws -> SupportBundleDraft {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -52,10 +53,10 @@ public struct SupportBundleService {
                 createdAt: $0.createdAt,
                 startedAt: $0.startedAt,
                 finishedAt: $0.finishedAt,
-                resultSummary: $0.resultSummary.map(sanitize),
-                events: $0.events.map {
+                resultSummary: includeDiagnosticText ? $0.resultSummary.map(sanitize) : nil,
+                events: includeDiagnosticText ? $0.events.map {
                     SanitizedEvent(occurredAt: $0.occurredAt, message: sanitize($0.message))
-                }
+                } : []
             )
         }
 
@@ -77,14 +78,18 @@ public struct SupportBundleService {
             )
         ]
 
-        files.append(contentsOf: try sanitizedLogs(at: logsRootURL))
+        if includeDiagnosticText {
+            files.append(contentsOf: try sanitizedLogs(at: logsRootURL))
+        }
         let listedPaths = files.map(\.relativePath).sorted()
         let manifest = SupportBundleManifest(
             formatVersion: 1,
             generatedAt: generatedAt,
             product: ProductIdentity.name,
             files: listedPaths,
-            privacy: "Allowlisted metadata and redacted local logs. No Environment files, credentials, executable paths, process identifiers, or engine binaries."
+            privacy: includeDiagnosticText
+                ? "Metadata and redacted diagnostic text. Review contents before sharing."
+                : "Structured metadata only. Raw logs and operation messages are excluded."
         )
         files.append(SupportBundleFile(
             relativePath: "Manifest.json",
@@ -95,6 +100,14 @@ public struct SupportBundleService {
     }
 
     public func export(_ draft: SupportBundleDraft, to destinationURL: URL) throws {
+        for file in draft.files {
+            let components = file.relativePath.split(separator: "/", omittingEmptySubsequences: false)
+            guard !file.relativePath.hasPrefix("/"),
+                  !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }),
+                  !file.relativePath.contains("\\") else {
+                throw StillCoreError.unsafeArchivePath(file.relativePath)
+            }
+        }
         guard !fileManager.fileExists(atPath: destinationURL.path) else {
             throw StillCoreError.invalidStore(
                 "A file or folder already exists at the selected destination."
@@ -162,8 +175,9 @@ public struct SupportBundleService {
             .prefix(20)
             .enumerated()
             .map { index, candidate in
-                let data = try Data(contentsOf: candidate.0)
-                let bounded = data.prefix(1_000_000)
+                let handle = try FileHandle(forReadingFrom: candidate.0)
+                defer { try? handle.close() }
+                let bounded = try handle.read(upToCount: 1_000_000) ?? Data()
                 let text = String(decoding: bounded, as: UTF8.self)
                 return SupportBundleFile(
                     relativePath: String(format: "Logs/Launch-%02d.log", index + 1),

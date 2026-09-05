@@ -10,11 +10,11 @@ struct SupportBundlePreviewView: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Only the files listed below will be exported. Credentials, personal paths, process identifiers, Environment files, and engine binaries are excluded or redacted.")
+                Text("Review the metadata files below before exporting. Raw logs and operation messages are not included.")
                     .foregroundStyle(.secondary)
                     .padding()
                     .accessibilityLabel("Privacy scope")
-                    .accessibilityValue("Credentials, personal paths, process identifiers, Environment files, and engine binaries are excluded or redacted")
+                    .accessibilityValue("Metadata only; raw logs and operation messages are not included")
 
                 List(draft.previewEntries) { entry in
                     LabeledContent {

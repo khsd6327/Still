@@ -33,6 +33,10 @@ final class SupportBundleServiceTests: XCTestCase {
             generatedAt: Date(timeIntervalSince1970: 1_000)
         )
         let destination = root.appending(path: "Evidence.stillsupport", directoryHint: .isDirectory)
+        XCTAssertFalse(draft.files.contains { $0.relativePath.hasPrefix("Logs/") })
+        XCTAssertFalse(draft.files.contains {
+            String(decoding: $0.data, as: UTF8.self).contains("private-value")
+        })
 
         try service.export(draft, to: destination)
 
@@ -88,5 +92,14 @@ final class SupportBundleServiceTests: XCTestCase {
 
         XCTAssertThrowsError(try SupportBundleService().export(draft, to: destination))
         XCTAssertEqual(try Data(contentsOf: destination), Data("keep".utf8))
+    }
+
+    func testExportRejectsPathTraversalBeforeCreatingOutput() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let draft = SupportBundleDraft(files: [
+            SupportBundleFile(relativePath: "../escape", data: Data(), summary: "Unsafe")
+        ])
+        XCTAssertThrowsError(try SupportBundleService().export(draft, to: root))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
     }
 }
