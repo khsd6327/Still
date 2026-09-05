@@ -19,14 +19,34 @@ if [ ! -x "$built_app/Contents/MacOS/Still" ]; then
     exit 70
 fi
 
-built_hash=$(shasum -a 256 "$built_app/Contents/MacOS/Still" | cut -d ' ' -f 1)
-installed_hash=$(shasum -a 256 "$installed_app/Contents/MacOS/Still" | cut -d ' ' -f 1)
-
-if [ "$built_hash" != "$installed_hash" ]; then
+# The Debug main executable may only be a loader. Compare the entire bundle,
+# including Still.debug.dylib, StillCore.framework, metadata and resources.
+if ! /usr/bin/ruby -rfind -rfileutils -e '
+  left, right = ARGV
+  inventory = lambda do |root|
+    Find.find(root).map { |path| path.delete_prefix(root + "/") }.reject { |p| p == root }.sort
+  end
+  paths = inventory.call(left)
+  abort("bundle file lists differ") unless paths == inventory.call(right)
+  paths.each do |relative|
+    a, b = File.join(left, relative), File.join(right, relative)
+    sa, sb = File.lstat(a), File.lstat(b)
+    abort("bundle types differ: #{relative}") unless sa.ftype == sb.ftype
+    # Inspect link text only. Never follow framework links or directory loops.
+    equal = if sa.symlink?
+      File.readlink(a) == File.readlink(b)
+    elsif sa.file?
+      sa.mode == sb.mode && FileUtils.compare_file(a, b)
+    else
+      sa.directory?
+    end
+    abort("bundle content differs: #{relative}") unless equal
+  end
+' "$built_app" "$installed_app"; then
     echo "error: /Applications/Still.app does not match the Debug product" >&2
     exit 74
 fi
 
 echo "$built_app"
 echo "$installed_app"
-echo "sha256=$built_hash"
+echo "Debug product and installed bundle match."
