@@ -5,8 +5,8 @@
     {
       "id": "still-wine-staging-11.14-dxmt-stable-3525d41",
       "version": "11.14-stable1",
-      "artifactManifestSHA256": "eb82efc6e1b876d63352c835f39f8f47366dc62c818f6544b5f5c21884c83f88",
-      "bridgeManifestSHA256": "16b38117ebc91cfc326ee55588bc9eabe8292a01a9e3e73ffc0c498fa39c938c",
+      "artifactManifestSHA256": "92251b136b8f67c7aba3f2ee90da31acc4327dc06c5a06e2c5b6ddd84a65a174",
+      "bridgeManifestSHA256": "366b4b208ab6b2528556da9f3583a5d2e2cb0b8b2fb3fe349a0d92cfb5a7495f",
       "bridgeABIVersion": 1,
       "wine": {
         "version": "11.14",

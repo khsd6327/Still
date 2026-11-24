@@ -4,7 +4,7 @@ public enum BundledCompatibilityProfiles {
     public static let verifiedDXMTRevision = "3525d41c71604ed07d796de5b58560e3cf6db944"
     public static let verifiedEngineID = "still-wine-staging-11.14-dxmt-stable-3525d41"
     public static let verifiedEngineArtifactManifestSHA256 =
-        "eb82efc6e1b876d63352c835f39f8f47366dc62c818f6544b5f5c21884c83f88"
+        "92251b136b8f67c7aba3f2ee90da31acc4327dc06c5a06e2c5b6ddd84a65a174"
 
     public static let steam = CompatibilityProfile(
         id: "valve-steam-preview",
