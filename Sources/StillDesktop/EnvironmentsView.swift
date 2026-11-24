@@ -20,64 +20,7 @@ struct EnvironmentsView: View {
                 }
             } else {
                 List(model.environments, selection: $model.selectedEnvironmentID) { environment in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(environment.name).font(.headline)
-                        Text(environment.prefixURL.path)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Text(environment.ownership.displayName)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .tag(environment.id)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(environment.name)
-                    .accessibilityValue("Environment, \(applicationCount(environment)) applications")
-                    .accessibilityHint("Selects this Environment. Additional actions are available from the context menu.")
-                    .contextMenu {
-                        Button("Scan Applications") {
-                            Task { await model.scanApplications(environmentID: environment.id) }
-                        }
-                        Button("Reveal in Finder") {
-                            NSWorkspace.shared.activateFileViewerSelecting([environment.prefixURL])
-                        }
-                        Divider()
-                        Button("Create Restore Point") {
-                            Task { await model.createRestorePoint(for: environment) }
-                        }
-                        Button("Restore Latest Restore Point…") {
-                            Task { await model.prepareLatestRestorePoint(for: environment) }
-                        }
-                        Button("Duplicate Environment") {
-                            Task { await model.duplicate(environment) }
-                        }
-                        Button("Inspect and Repair…") {
-                            Task { await model.inspectRepair(environment) }
-                        }
-                        Button("Export Partial Data…") {
-                            backupEnvironment = environment
-                        }
-                        if environment.ownership != .managed {
-                            Divider()
-                            Button("Adopt into Still…") {
-                                model.requestEnvironmentAdoption(environment)
-                            }
-                            if environment.ownership != .externalReadOnly {
-                                Button("Mark External, Read Only…") {
-                                    model.requestExternalClassification(environment)
-                                }
-                            }
-                        }
-                        Divider()
-                        Button("Remove from Still…", role: .destructive) {
-                            model.requestEnvironmentRemoval(environment)
-                        }
-                        Button("Delete Environment…", role: .destructive) {
-                            Task { await model.prepareDeletion(environment) }
-                        }
-                        .disabled(environment.ownership != .managed)
-                    }
+                    environmentRow(environment)
                 }
             }
         }
@@ -99,47 +42,7 @@ struct EnvironmentsView: View {
             }
             Menu("Environment Actions", systemImage: "ellipsis.circle") {
                 if let environment = model.selectedEnvironment {
-                    Button("Scan Applications") {
-                        Task { await model.scanApplications(environmentID: environment.id) }
-                    }
-                    Button("Reveal in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([environment.prefixURL])
-                    }
-                    Divider()
-                    Button("Create Restore Point") {
-                        Task { await model.createRestorePoint(for: environment) }
-                    }
-                    Button("Restore Latest Restore Point…") {
-                        Task { await model.prepareLatestRestorePoint(for: environment) }
-                    }
-                    Button("Duplicate Environment") {
-                        Task { await model.duplicate(environment) }
-                    }
-                    Button("Inspect and Repair…") {
-                        Task { await model.inspectRepair(environment) }
-                    }
-                    Button("Export Partial Data…") {
-                        backupEnvironment = environment
-                    }
-                    if environment.ownership != .managed {
-                        Divider()
-                        Button("Adopt into Still…") {
-                            model.requestEnvironmentAdoption(environment)
-                        }
-                        if environment.ownership != .externalReadOnly {
-                            Button("Mark External, Read Only…") {
-                                model.requestExternalClassification(environment)
-                            }
-                        }
-                    }
-                    Divider()
-                    Button("Remove from Still…", role: .destructive) {
-                        model.requestEnvironmentRemoval(environment)
-                    }
-                    Button("Delete Environment…", role: .destructive) {
-                        Task { await model.prepareDeletion(environment) }
-                    }
-                    .disabled(environment.ownership != .managed)
+                    environmentActions(environment)
                 }
             }
             .disabled(model.selectedEnvironment == nil)
@@ -247,6 +150,72 @@ struct EnvironmentsView: View {
                 Text("\(point.fileCount) files, \(ByteCountFormatter.string(fromByteCount: point.byteCount, countStyle: .file)).")
             }
         }
+    }
+
+    private func environmentRow(_ environment: WindowsEnvironment) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(environment.name).font(.headline)
+            Text(environment.prefixURL.path)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text(environment.ownership.displayName)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .tag(environment.id)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(environment.name)
+        .accessibilityValue("Environment, \(applicationCount(environment)) applications")
+        .accessibilityHint("Selects this Environment. Additional actions are available from the context menu.")
+        .contextMenu {
+            environmentActions(environment)
+        }
+    }
+
+    @ViewBuilder
+    private func environmentActions(_ environment: WindowsEnvironment) -> some View {
+        Button("Scan Applications") {
+            Task { await model.scanApplications(environmentID: environment.id) }
+        }
+        Button("Reveal in Finder") {
+            NSWorkspace.shared.activateFileViewerSelecting([environment.prefixURL])
+        }
+        Divider()
+        Button("Create Restore Point") {
+            Task { await model.createRestorePoint(for: environment) }
+        }
+        Button("Restore Latest Restore Point…") {
+            Task { await model.prepareLatestRestorePoint(for: environment) }
+        }
+        Button("Duplicate Environment") {
+            Task { await model.duplicate(environment) }
+        }
+        Button("Inspect and Repair…") {
+            Task { await model.inspectRepair(environment) }
+        }
+        Button("Export Partial Data…") {
+            backupEnvironment = environment
+        }
+        if environment.ownership != .managed {
+            Divider()
+            Button("Adopt into Still…") {
+                model.requestEnvironmentAdoption(environment)
+            }
+            if environment.ownership != .externalReadOnly {
+                Button("Mark External, Read Only…") {
+                    model.requestExternalClassification(environment)
+                }
+            }
+        }
+        Divider()
+        Button("Remove from Still…", role: .destructive) {
+            model.requestEnvironmentRemoval(environment)
+        }
+        Button("Delete Environment…", role: .destructive) {
+            Task { await model.prepareDeletion(environment) }
+        }
+        .disabled(environment.ownership != .managed)
     }
 
     private func applicationCount(_ environment: WindowsEnvironment) -> Int {
