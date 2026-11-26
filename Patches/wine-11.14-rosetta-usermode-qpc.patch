@@ -1,0 +1,141 @@
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index 0dcf3ee..1ee7e55 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -1248,7 +1248,7 @@
+ @ stdcall QueryInterruptTimePrecise(ptr)
+ @ stdcall QueryMemoryResourceNotification(ptr ptr)
+ # @ stub QueryOptionalDelayLoadedAPI
+-@ stdcall QueryPerformanceCounter(ptr) ntdll.RtlQueryPerformanceCounter
++@ stdcall QueryPerformanceCounter(ptr)
+ @ stdcall QueryPerformanceFrequency(ptr) ntdll.RtlQueryPerformanceFrequency
+ @ stub QueryProcessAffinityUpdateMode
+ @ stdcall QueryProcessCycleTime(long ptr)
+diff --git a/dlls/kernelbase/sync.c b/dlls/kernelbase/sync.c
+index 94036ac..c27a8ce 100644
+--- a/dlls/kernelbase/sync.c
++++ b/dlls/kernelbase/sync.c
+@@ -1881,3 +1881,123 @@ BOOL WINAPI EnterSynchronizationBarrier( SYNCHRONIZATION_BARRIER *barrier, DWORD
+ 
+     return RtlBarrier( barrier, flags & SYNCHRONIZATION_BARRIER_FLAGS_NO_DELETE ? 0 : 0x10000 );
+ }
++
++
++/***********************************************************************
++ * Still: user-mode QueryPerformanceCounter under Rosetta 2
++ *
++ * Wine answers every QueryPerformanceCounter with an NtQueryPerformanceCounter
++ * syscall. Under Rosetta each PE/unix transition costs a translated GS base
++ * switch, so code that polls QPC in a loop (Chromium's IO threads) burns a
++ * full core. Rosetta's RDTSC returns mach_absolute_time in nanoseconds and is
++ * monotonic across threads, and Wine's counter is mach_continuous_time in
++ * 100ns units, so QPC = (RDTSC + bias) / 100 where bias is the time spent in
++ * system sleep. The bias is re-sampled every 100ms of RDTSC time and only
++ * grows, which keeps the counter monotonic. Anything that does not look like
++ * Rosetta's 1GHz RDTSC keeps the syscall path. STILL_DISABLE_USERMODE_QPC=1
++ * turns the fast path off.
++ */
++#ifdef __x86_64__
++
++#define STILL_QPC_RECHECK_NS 100000000ull
++
++static LONG still_qpc_state;              /* 0 untested, 1 user mode, -1 syscall */
++static LONGLONG volatile still_qpc_bias;  /* nanoseconds, only grows */
++static ULONGLONG volatile still_qpc_next_check;
++
++static inline ULONGLONG still_rdtsc(void)
++{
++    unsigned int lo, hi;
++    __asm__ __volatile__( "rdtsc" : "=a" (lo), "=d" (hi) );
++    return ((ULONGLONG)hi << 32) | lo;
++}
++
++static BOOL still_is_rosetta(void)
++{
++    unsigned int regs[12], a, b, c, d, i;
++
++    for (i = 0; i < 3; i++)
++    {
++        __asm__ __volatile__( "cpuid" : "=a" (a), "=b" (b), "=c" (c), "=d" (d) : "a" (0x80000002 + i), "c" (0) );
++        regs[i * 4] = a; regs[i * 4 + 1] = b; regs[i * 4 + 2] = c; regs[i * 4 + 3] = d;
++    }
++    return !memcmp( regs, "VirtualApple", 12 );
++}
++
++static void still_qpc_sample_bias(void)
++{
++    LARGE_INTEGER counter;
++    ULONGLONG before, after;
++    LONGLONG measured, old;
++    int tries;
++
++    for (tries = 0; tries < 3; tries++)
++    {
++        before = still_rdtsc();
++        NtQueryPerformanceCounter( &counter, NULL );
++        after = still_rdtsc();
++        if (after - before < 50000) break;
++    }
++    /* Upper bound of the true bias, so the user-mode value never trails the syscall value. */
++    measured = counter.QuadPart * 100 + 100 - (LONGLONG)before;
++    old = still_qpc_bias;
++    while (measured > old)
++    {
++        LONGLONG prev = InterlockedCompareExchange64( &still_qpc_bias, measured, old );
++        if (prev == old) break;
++        old = prev;
++    }
++    still_qpc_next_check = after + STILL_QPC_RECHECK_NS;
++}
++
++static BOOL still_qpc_init(void)
++{
++    WCHAR disabled[2];
++    LARGE_INTEGER c1, c2;
++    ULONGLONG r1, r2, ticks_ns;
++    LONG state = -1;
++
++    if (GetEnvironmentVariableW( L"STILL_DISABLE_USERMODE_QPC", disabled, ARRAY_SIZE(disabled) ) == 1 &&
++        disabled[0] == '1')
++        goto done;
++    if (!still_is_rosetta()) goto done;
++
++    /* Check over ~2ms that RDTSC runs at exactly 100 times Wine's 10MHz counter. */
++    r1 = still_rdtsc();
++    NtQueryPerformanceCounter( &c1, NULL );
++    while (still_rdtsc() - r1 < 2000000) YieldProcessor();
++    NtQueryPerformanceCounter( &c2, NULL );
++    r2 = still_rdtsc();
++    ticks_ns = (ULONGLONG)(c2.QuadPart - c1.QuadPart) * 100;
++    if (!ticks_ns || (r2 - r1) < ticks_ns - ticks_ns / 100 || (r2 - r1) > ticks_ns + ticks_ns / 100)
++        goto done;
++
++    still_qpc_sample_bias();
++    state = 1;
++done:
++    InterlockedCompareExchange( &still_qpc_state, state, 0 );
++    TRACE( "user-mode QPC %s\n", still_qpc_state == 1 ? "enabled" : "disabled" );
++    return still_qpc_state == 1;
++}
++
++#endif
++
++/***********************************************************************
++ *           QueryPerformanceCounter   (kernelbase.@)
++ */
++BOOL WINAPI DECLSPEC_HOTPATCH QueryPerformanceCounter( LARGE_INTEGER *counter )
++{
++#ifdef __x86_64__
++    LONG state = still_qpc_state;
++
++    if (state == 1 || (!state && still_qpc_init()))
++    {
++        ULONGLONG now = still_rdtsc();
++
++        if (now >= still_qpc_next_check) still_qpc_sample_bias();
++        counter->QuadPart = (LONGLONG)(now + still_qpc_bias) / 100;
++        return TRUE;
++    }
++#endif
++    return RtlQueryPerformanceCounter( counter );
++}

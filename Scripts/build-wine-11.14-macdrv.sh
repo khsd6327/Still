@@ -13,6 +13,7 @@ patch_file="$script_dir/../Patches/wine-11.14-cross-process-metal.patch"
 stable_export_patch="$script_dir/../Patches/wine-11.14-stable-metal-export.patch"
 resize_visuals_patch="$script_dir/../Patches/wine-11.14-remote-layer-resize-visuals.patch"
 raw_angle_patch="$script_dir/../Patches/wine-11.14-steam-webhelper-angle.patch"
+usermode_qpc_patch="$script_dir/../Patches/wine-11.14-rosetta-usermode-qpc.patch"
 dxmt_bridge_patch="$script_dir/../Patches/wine-11.14-dxmt-macdrv-bridge.patch"
 app_nap_patch="$script_dir/../Patches/wine-11.14-background-app-nap.patch"
 dxmt_bridge_source="$script_dir/../Sources/StillBridge/dxmt-macdrv-bridge-shim.c"
@@ -57,6 +58,13 @@ if [ "${STILL_WINE_RAW_ANGLE:-0}" = "1" ]; then
         git -C "$source_dir" apply "$raw_angle_patch"
     elif ! git -C "$source_dir" apply --reverse --check "$raw_angle_patch" 2>/dev/null; then
         echo "error: the Steam WebHelper ANGLE patch neither applies cleanly nor is already applied" >&2
+        exit 65
+    fi
+    # kernelbase.dll ships only in this mode, so the Rosetta QPC fast path rides with it.
+    if git -C "$source_dir" apply --check "$usermode_qpc_patch" 2>/dev/null; then
+        git -C "$source_dir" apply "$usermode_qpc_patch"
+    elif ! git -C "$source_dir" apply --reverse --check "$usermode_qpc_patch" 2>/dev/null; then
+        echo "error: the Rosetta user-mode QPC patch neither applies cleanly nor is already applied" >&2
         exit 65
     fi
 fi

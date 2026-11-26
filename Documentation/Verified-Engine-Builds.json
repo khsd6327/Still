@@ -5,8 +5,8 @@
     {
       "id": "still-wine-staging-11.14-dxmt-stable-3525d41",
       "version": "11.14-stable1",
-      "artifactManifestSHA256": "24d49d1477d641ed268b0fa1bda3328ffc91a5306c05d94d2d1097dd8c000456",
-      "bridgeManifestSHA256": "ca1a5097c4d2098d6fbc562510fce2e5bfafb4ac8580d9fdba194dad679c1ca4",
+      "artifactManifestSHA256": "6f9c9ae22086a03faeca5101267d526c130a8391b813b97cced775ba83be560d",
+      "bridgeManifestSHA256": "90f75960df47836647175245fab34c6f43576910736e4bf42a2ae7e560f16225",
       "bridgeABIVersion": 1,
       "wine": {
         "version": "11.14",
@@ -45,6 +45,10 @@
         {
           "path": "Patches/wine-11.14-stable-metal-export.patch",
           "sha256": "a7f843e4853d2671d6d9f73ed0b575d66ca0a5e18b7da1c769f6ce177f4fb4da"
+        },
+        {
+          "path": "Patches/wine-11.14-rosetta-usermode-qpc.patch",
+          "sha256": "fc61a8d128078e40e0284d356c9550b435d5924c356dee203b0ed3da63050798"
         },
         {
           "path": "Patches/wine-11.14-steam-webhelper-angle.patch",
