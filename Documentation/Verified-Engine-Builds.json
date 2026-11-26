@@ -5,8 +5,8 @@
     {
       "id": "still-wine-staging-11.14-dxmt-stable-3525d41",
       "version": "11.14-stable1",
-      "artifactManifestSHA256": "b26696dbff83a5f69e49c7eccd14ba56127ed2b70530cdb3151051f65e842b54",
-      "bridgeManifestSHA256": "e4d114fcf0be60a344d10998f160dd4d57d99d694b990b4686e4ab7623aa21a8",
+      "artifactManifestSHA256": "24d49d1477d641ed268b0fa1bda3328ffc91a5306c05d94d2d1097dd8c000456",
+      "bridgeManifestSHA256": "ca1a5097c4d2098d6fbc562510fce2e5bfafb4ac8580d9fdba194dad679c1ca4",
       "bridgeABIVersion": 1,
       "wine": {
         "version": "11.14",
@@ -37,6 +37,10 @@
         {
           "path": "Patches/wine-11.14-dxmt-macdrv-bridge.patch",
           "sha256": "4914bd72812306f2022b581486f106b6b1ad0c8c9576626f5e64378e234fca17"
+        },
+        {
+          "path": "Patches/wine-11.14-remote-layer-resize-visuals.patch",
+          "sha256": "d530c096709df98c73307a57f878a54c25c010092994e614520b3a07ce753e76"
         },
         {
           "path": "Patches/wine-11.14-stable-metal-export.patch",
