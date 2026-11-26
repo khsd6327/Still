@@ -13,6 +13,7 @@ patch_file="$script_dir/../Patches/wine-11.14-cross-process-metal.patch"
 stable_export_patch="$script_dir/../Patches/wine-11.14-stable-metal-export.patch"
 raw_angle_patch="$script_dir/../Patches/wine-11.14-steam-webhelper-angle.patch"
 dxmt_bridge_patch="$script_dir/../Patches/wine-11.14-dxmt-macdrv-bridge.patch"
+app_nap_patch="$script_dir/../Patches/wine-11.14-background-app-nap.patch"
 dxmt_bridge_source="$script_dir/../Sources/StillBridge/dxmt-macdrv-bridge-shim.c"
 
 if [ ! -f "$source_dir/configure" ] || [ ! -f "$source_dir/dlls/winemac.drv/window.c" ]; then
@@ -57,6 +58,13 @@ if git -C "$source_dir" apply --check "$dxmt_bridge_patch" 2>/dev/null; then
     git -C "$source_dir" apply "$dxmt_bridge_patch"
 elif ! git -C "$source_dir" apply --reverse --check "$dxmt_bridge_patch" 2>/dev/null; then
     echo "error: the direct DXMT bridge patch neither applies cleanly nor is already applied" >&2
+    exit 65
+fi
+
+if git -C "$source_dir" apply --check "$app_nap_patch" 2>/dev/null; then
+    git -C "$source_dir" apply "$app_nap_patch"
+elif ! git -C "$source_dir" apply --reverse --check "$app_nap_patch" 2>/dev/null; then
+    echo "error: the background App Nap patch neither applies cleanly nor is already applied" >&2
     exit 65
 fi
 

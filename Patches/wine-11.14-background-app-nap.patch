@@ -1,0 +1,49 @@
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 102a5b7..847c05e 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -113,6 +113,22 @@ - (void) applicationDidBecomeActive:(NSNotification *)notification;
+ @end
+ 
+ 
++/* Every Wine process can own work the user is waiting on, including processes
++ * that never become a regular foreground app (for example Steam.exe, which has
++ * no visible Cocoa window). Hold the App Nap opt-out from controller creation,
++ * not only from the foreground transformation, so background-only processes are
++ * not timer-throttled while the display sleeps. */
++static void disable_app_nap_once(void)
++{
++    static dispatch_once_t once;
++
++    if (enable_app_nap) return;
++    dispatch_once(&once, ^{
++        [[[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
++                                                        reason:@"Running Windows program"] retain]; // intentional leak
++    });
++}
++
+ @implementation WineApplicationController
+ 
+     @synthesize keyboardType, lastFlagsChanged;
+@@ -188,6 +204,8 @@ - (id) init
+ 
+             [self setupObservations];
+ 
++            disable_app_nap_once();
++
+             keyboardType = LMGetKbdType();
+ 
+             if ([NSApp isActive])
+@@ -236,11 +254,7 @@ - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+             if (activateIfTransformed)
+                 [self tryToActivateIgnoringOtherApps:YES];
+ 
+-            if (!enable_app_nap)
+-            {
+-                [[[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+-                                                                reason:@"Running Windows program"] retain]; // intentional leak
+-            }
++            disable_app_nap_once();
+ 
+             mainMenu = [[[NSMenu alloc] init] autorelease];
+ 
