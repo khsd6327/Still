@@ -3,6 +3,61 @@ import XCTest
 @testable import StillCore
 
 final class WineProcessTests: XCTestCase {
+    func testPermanentUTCMinusSixEdmontonMapsToRegina() {
+        let now = ISO8601DateFormatter().date(from: "2026-11-25T12:00:00Z")!
+
+        XCTAssertEqual(
+            WineCommandBuilder.wineCompatibleTimeZoneIdentifier(
+                hostIdentifier: "America/Edmonton",
+                now: now,
+                utcOffset: { _ in -6 * 3600 }
+            ),
+            "America/Regina"
+        )
+    }
+
+    func testEdmontonWithDaylightSavingKeepsHostZone() {
+        let winter = ISO8601DateFormatter().date(from: "2026-11-25T12:00:00Z")!
+        let summer = ISO8601DateFormatter().date(from: "2026-07-01T12:00:00Z")!
+        let oldRule: (Date) -> Int? = { date in
+            Calendar(identifier: .gregorian).component(.month, from: date) >= 4
+                && Calendar(identifier: .gregorian).component(.month, from: date) <= 10
+                ? -6 * 3600 : -7 * 3600
+        }
+
+        for now in [winter, summer] {
+            XCTAssertNil(
+                WineCommandBuilder.wineCompatibleTimeZoneIdentifier(
+                    hostIdentifier: "America/Edmonton",
+                    now: now,
+                    utcOffset: oldRule
+                )
+            )
+        }
+    }
+
+    func testOtherTimeZonesAreLeftToTheHost() {
+        let now = ISO8601DateFormatter().date(from: "2026-11-25T12:00:00Z")!
+        for identifier in ["America/Regina", "America/Winnipeg", "Asia/Seoul", "UTC"] {
+            XCTAssertNil(
+                WineCommandBuilder.wineCompatibleTimeZoneIdentifier(
+                    hostIdentifier: identifier,
+                    now: now,
+                    utcOffset: { _ in -6 * 3600 }
+                ),
+                identifier
+            )
+        }
+    }
+
+    func testHostUTCOffsetReadsLibcRule() throws {
+        let offset = try XCTUnwrap(WineCommandBuilder.hostUTCOffset(Date()))
+
+        XCTAssertTrue((-14 * 3600...14 * 3600).contains(offset))
+    }
+
+
+
     func testLaunchPlanUsesArgumentArrayAndBottleEnvironment() {
         let sessionID = UUID()
         let bottle = Bottle(

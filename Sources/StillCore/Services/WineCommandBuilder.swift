@@ -153,6 +153,10 @@ public enum WineCommandBuilder {
             ?? "fixme-all"
         environment["MVK_CONFIG_LOG_LEVEL"] = inheritedEnvironment["MVK_CONFIG_LOG_LEVEL"]
             ?? "0"
+        if let timeZone = inheritedEnvironment["TZ"]
+            ?? wineCompatibleTimeZoneIdentifier() {
+            environment["TZ"] = timeZone
+        }
         switch bottle.enhancedSync {
         case .automatic:
             if engine.capabilities.contains(.msync) {
@@ -195,6 +199,36 @@ public enum WineCommandBuilder {
         environment.removeValue(forKey: "STILL_ENABLE_DXMT_DIAGNOSTIC_SHIM")
 #endif
         return environment
+    }
+
+    /// Returns a host time zone that Wine 11.14 can map to a Windows time zone.
+    ///
+    /// Alberta moved to permanent UTC-6 on 2026-11-01. Wine finds no Windows
+    /// zone with that rule for `America/Edmonton`, leaves `TimeZoneKeyName`
+    /// empty, and ICU in Chromium-based clients then reports `Etc/Unknown`.
+    /// `America/Regina` has the same permanent UTC-6 rule and maps to
+    /// "Canada Central Standard Time". The rule is read through libc, the same
+    /// tzdata Wine reads; Foundation's ICU copy can lag behind it. Older tzdata
+    /// that still switches between MST and MDT keeps the host zone.
+    static func wineCompatibleTimeZoneIdentifier(
+        hostIdentifier: String = TimeZone.current.identifier,
+        now: Date = Date(),
+        utcOffset: (Date) -> Int? = hostUTCOffset
+    ) -> String? {
+        let halfYearLater = now.addingTimeInterval(182 * 24 * 60 * 60)
+        guard hostIdentifier == "America/Edmonton",
+              utcOffset(now) == -6 * 3600,
+              utcOffset(halfYearLater) == -6 * 3600 else {
+            return nil
+        }
+        return "America/Regina"
+    }
+
+    static func hostUTCOffset(_ date: Date) -> Int? {
+        var seconds = time_t(date.timeIntervalSince1970)
+        var components = tm()
+        guard localtime_r(&seconds, &components) != nil else { return nil }
+        return components.tm_gmtoff
     }
 
     static func dxmtDiagnosticShimURL(for engine: EngineDescriptor) -> URL {
